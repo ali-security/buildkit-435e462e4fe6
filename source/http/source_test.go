@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,6 +186,58 @@ func TestHTTPDefaultName(t *testing.T) {
 
 	ref.Release(context.TODO())
 	ref = nil
+}
+
+func TestHTTPFilenameTraversal(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+
+	hs, err := newHTTPSource(t)
+	require.NoError(t, err)
+
+	resp := httpserver.Response{
+		Etag:    identity.NewID(),
+		Content: []byte("content1"),
+	}
+	server := httpserver.NewTestServer(map[string]httpserver.Response{
+		"/foo": resp,
+	})
+	defer server.Close()
+
+	id := &HTTPIdentifier{URL: server.URL + "/foo", Filename: "../escape"}
+
+	h, err := hs.Resolve(ctx, id, nil, nil)
+	require.NoError(t, err)
+
+	_, _, _, _, err = h.CacheKey(ctx, nil, 0)
+	require.NoError(t, err)
+
+	ref, err := h.Snapshot(ctx, nil)
+	require.NoError(t, err)
+	defer func() {
+		if ref != nil {
+			ref.Release(context.TODO())
+			ref = nil
+		}
+	}()
+
+	// the file must be written inside the snapshot, not in its parent directory
+	dt, err := readFile(ctx, ref, "escape")
+	require.NoError(t, err)
+	require.Equal(t, dt, []byte("content1"))
+}
+
+func TestGetFileNameTraversal(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "escape", getFileName("http://example.com/foo", "../../escape", nil))
+	require.Equal(t, "download", getFileName("http://example.com/foo", "..", nil))
+
+	resp := &http.Response{Header: http.Header{}}
+	resp.Header.Set("Content-Disposition", `attachment; filename=".."`)
+	require.Equal(t, "download", getFileName("http://example.com/foo", "", resp))
+
+	require.Equal(t, "download", getFileName("http://example.com/foo/..", "", nil))
 }
 
 func TestHTTPInvalidURL(t *testing.T) {
